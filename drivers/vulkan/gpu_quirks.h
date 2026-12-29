@@ -48,6 +48,19 @@ inline GpuQuirks QuirksForGpu(GpuModel model)
     }
 }
 
+// The chip ID the KGSL driver reports: core, major, minor and patch, one byte each. Only the known Adreno 640
+// revisions are listed, so an unknown 6.4.0 chip keeps the default behaviour.
+inline GpuModel ParseKgslChipId(uint32_t chip)
+{
+    switch (chip) {
+        case 0x06040000u:  // Adreno640v1
+        case 0x06040001u:  // Adreno640v2
+            return GpuModel::Adreno640;
+        default:
+            return GpuModel::Other;
+    }
+}
+
 // A guest may expose /dev/kgsl-3d0 without the corresponding sysfs tree.
 inline GpuModel KgslDeviceModel()
 {
@@ -64,8 +77,7 @@ inline GpuModel KgslDeviceModel()
     int r;
     do r = ioctl(fd, _IOWR(9, 2, Property), &prop); while (r < 0 && errno == EINTR);
     close(fd);
-    // core.major.minor = 6.4.0, independent of the patch revision.
-    return r == 0 && (info.chip >> 8) == 0x060400u ? GpuModel::Adreno640 : GpuModel::Other;
+    return r == 0 ? ParseKgslChipId(info.chip) : GpuModel::Other;
 }
 
 inline const GpuQuirks& ThisGpuQuirks()
