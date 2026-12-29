@@ -2,6 +2,8 @@
 // name of the GPU and never changes, so callers ask for a behaviour instead of testing the GPU themselves.
 #pragma once
 #include <fcntl.h>
+#include <errno.h>
+#include <sys/ioctl.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,16 +48,47 @@ inline GpuQuirks QuirksForGpu(GpuModel model)
     }
 }
 
-// Reads the GPU name once. Devices without KGSL (Mali) are not adjusted.
+// The chip ID the KGSL driver reports: core, major, minor and patch, one byte each. Only the known Adreno 640
+// revisions are listed, so an unknown 6.4.0 chip keeps the default behaviour.
+inline GpuModel ParseKgslChipId(uint32_t chip)
+{
+    switch (chip) {
+        case 0x06040000u:  // Adreno640v1
+        case 0x06040001u:  // Adreno640v2
+            return GpuModel::Adreno640;
+        default:
+            return GpuModel::Other;
+    }
+}
+
+// A guest may expose /dev/kgsl-3d0 without the corresponding sysfs tree.
+inline GpuModel KgslDeviceModel()
+{
+    struct Info {
+        uint32_t device, chip, mmu;
+        unsigned long gmem;
+        uint32_t gpu;
+        size_t bytes;
+    } info = {};
+    struct Property { uint32_t type; void* value; size_t size; };
+    Property prop = {1, &info, sizeof(info)}; // KGSL_PROP_DEVICE_INFO
+    const int fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return GpuModel::Other;
+    int r;
+    do r = ioctl(fd, _IOWR(9, 2, Property), &prop); while (r < 0 && errno == EINTR);
+    close(fd);
+    return r == 0 ? ParseKgslChipId(info.chip) : GpuModel::Other;
+}
+
 inline const GpuQuirks& ThisGpuQuirks()
 {
     static const GpuQuirks quirks = [] {
         char name[64] = {};
         const int fd = open("/sys/class/kgsl/kgsl-3d0/gpu_model", O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return QuirksForGpu(GpuModel::Other);
+        if (fd < 0) return QuirksForGpu(KgslDeviceModel());
         const ssize_t n = read(fd, name, sizeof(name) - 1);
         close(fd);
-        return n > 0 ? QuirksForGpu(ParseKgslGpuModel(name)) : QuirksForGpu(GpuModel::Other);
+        return n > 0 ? QuirksForGpu(ParseKgslGpuModel(name)) : QuirksForGpu(KgslDeviceModel());
     }();
     return quirks;
 }
